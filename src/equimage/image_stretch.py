@@ -111,6 +111,39 @@ def Dharmonic_through(x, y):
   """
   return (y-x)/(x*(1.-y))
 
+###########################
+# Highlights compression. #
+###########################
+
+def compress_highlights(image, strength, highlight = .75, soft = 0.):
+  """Compress (reveal details in) the highlights.
+
+  Args:
+    image (numpy.ndarray): The input image.  
+    strength (float): The compression strength (expected > 0).
+    highlight (float, optional): The threshold for highlights (expected < 1; default .75).
+    soft (float, optional): A softening factor (expected within [0, 1[; default 0).
+  
+  Returns:
+    numpy.ndarray: The compressed image.
+  """    
+  if strength <= 0. or highlight >= 1.: return image
+  mask = (image > highlight)
+  if not np.any(mask): return image
+  d  = image[mask]
+  d1 = np.clip((d-highlight)/(1.-highlight), 0., 1.)
+  d2 = d1*d1
+  d3 = d2*d1
+  p1 = d3-2.*d2+d1
+  p2 = 3.*d2-2.*d3
+  p3 = d3-d2
+  f = p1+p2+p3*(1.+4.*strength)
+  g = highlight+(1.-highlight)*np.clip(f, 0., 1.)
+  if soft > 0: g /= (1.+soft*(g/d-1.))
+  output = image.copy()
+  output[mask] = g
+  return output
+
 #####################################
 # For inclusion in the Image class. #
 #####################################
@@ -127,6 +160,9 @@ class MixinImage:
 
     The selected channels are clipped below shadow and linearly stretched to map [shadow, 1]
     onto [0, 1]. The output, stretched image channels therefore fit in the [0, infty[ range.
+  
+    See also:
+      :meth:`Image.auto_black_point() <.auto_black_point>`  
 
     Args:
       shadow (float): The black (shadow) level (expected < 1).
@@ -153,7 +189,7 @@ class MixinImage:
     Args:
       shadow (float): The shadow level (expected < 1).
       highlight (float): The highlight level (expected > shadow).
-      channels (str, optional): The selected channels (default "" = all channels).
+      channels (str, optional): The selected channels (default "" = all channels channels).
         See :meth:`Image.apply_channels() <.apply_channels>` or https://astro.ymniquet.fr/codes/equimagelab/docs/channels.html.
       trans (bool, optional): If True (default), embed the transormation in the output image as
         output.trans (see :meth:`Image.apply_channels() <.apply_channels>`).
@@ -546,40 +582,97 @@ class MixinImage:
   ######################
   # Complex stretches. #
   ######################
+  
+  def auto_black_point(self, clip = 3., trans = True):
+    """Automatically set the black (shadow) level of the image.
 
-  def statistical_stretch(self, median, boost = 0., maxiter = 5, accuracy = .001, channels = "", trans = True):
+    Set the black point to max(minimum, median-clip*sigma), where minimum is the min level, median 
+    the median level, and sigma the standard deviation of the relevant channel(s): "RGB" for a RGB
+    image, "L" for a grayscale image, "V" for a HSV image, "L'" for a HSL image, and "L*" for 
+    Lab, Luv, Lch, and Lsh images.
+
+    See also:
+      :meth:`Image.set_black_point() <.set_black_point>`
+    
+    Args:
+      clip (float, optional): The signifiance level (with respect to the median), as a multiple of
+        sigma (default 3).
+      trans (bool, optional): If True (default), embed the transormation in the output image as
+        output.trans (see :meth:`Image.apply_channels() <.apply_channels>`).
+
+    Returns:
+      Image: The processed image.
+    """
+    
+    def median_lowersigma(data):
+      median = np.median(data)
+      lower = data[data <= median]
+      mad = median-np.median(lower)
+      return median, 1.4826*mad
+    
+    if self.colormodel in ["RGB", "gray"]:
+      data = self.image
+      channels = "RGB" if self.colormodel == "RGB" else "L"
+    elif self.colormodel in ["HSV", "HSL"]:
+      data = self.image[2:3]
+      channels = "V" if self.colormodel == "HSV" else "L'"      
+    elif self.colormodel in ["Lab", "Luv", "Lch", "Lsh"]:
+      data = self.image[0:1]
+      channels = "L*"
+    else:
+      self.color_model_error()
+    median, sigma = median_lowersigma(data)
+    shadow = max(data.min(), median-clip*sigma)
+    print(f"Setting black level = {shadow:.5f} in channel(s) {channels}.")
+    nclipped = np.sum(np.any(data < shadow, axis = 0))
+    if nclipped > 0: print(f"Clipped {nclipped} pixel(s).")    
+    return self.set_black_point(shadow, channels = channels, trans = True)
+  
+  def compress_highlights(self, strength, highlight = .75, soft = 0., channels = "", trans = True):
+    """Compress (reveal details in) the highlights.
+
+    Args:
+      strength (float): The compression strength.
+      highlight (float, optional): The threshold for highlights (expected < 1, default .75).
+      soft (float, optional): A softening factor (expected within [0, 1[; default 0).
+      channels (str, optional): The selected channels (default "" = auto).
+        See :meth:`Image.apply_channels() <.apply_channels>` or https://astro.ymniquet.fr/codes/equimagelab/docs/channels.html.
+      trans (bool, optional): If True (default), embed the transormation in the output image as
+        output.trans (see :meth:`Image.apply_channels() <.apply_channels>`).
+    
+    Returns:
+      Image: The compressed image.
+    """
+    if soft >= 1.: raise ValueError("Error, soft must be < 1.")
+    output = self.apply_channels(lambda channel: compress_highlights(channel, strength, highlight, soft), channels, trans = trans)
+    if trans: output.trans.xticks = [highlight]
+    return output  
+  
+  def statistical_stretch(self, median, boost = 0., channels = "", trans = True):
     """Statistical stretch of selected channels of the image.
 
     This method:
 
-      1) Applies (a series) of harmonic stretches to the selected channels in order to bring the
-         average median of these channels to the target level.
+      1) Applies a harmonic stretch to the selected channels in order to bring their median to the 
+         target level.
       2) Optionally, boosts contrast above the target median with a specially designed curve stretch.
 
     It is recommended to set the black point of the image before statistical stretch.
 
+    To do:
+      Improve performance.
+    
     Note:
       This is a Python implementation of the statistical stretch algorithm of Seti Astro,
       published by Franklin Marek under the CC BY-NC 4.0 license (http://creativecommons.org/licenses/by-nc/4.0/).
       See: https://www.setiastro.com/statistical-stretch.
 
-    Hint:
-      You can apply the harmonic stretches and the final contrast boost separately by calling this
-      method twice with the same target median, first with boost = 0, then with boost > 0. As the
-      average median of the image already matches the target median, no harmonic stretch will be
-      applied on second call.
-
     See also:
-      :meth:`Image.set_black_point() <.set_black_point>`,
       :meth:`Image.harmonic_stretch() <.harmonic_stretch>`
 
     Args:
       median (float): The target median (expected in ]0, 1[).
       boost (float, optional): The contrast boost (expected >= 0; default 0 = no boost).
-      maxiter (int, optional): The maximum number of harmonic stretches applied to reach the target
-        median (default 5). For a single channel, the algorithm shall actually converge in a single
-        iteration.
-      accuracy (float, optional): The target accuracy of the median (default 0.001).
       channels (str, optional): The selected channels (default "" = auto).
         See :meth:`Image.apply_channels() <.apply_channels>` or https://astro.ymniquet.fr/codes/equimagelab/docs/channels.html.
       trans (bool, optional): If True (default), embed the transormation in the output image as
@@ -591,21 +684,19 @@ class MixinImage:
 
     def compute_medians(image, channels):
       """Compute the medians of the channels of the input image, returned as a dictionary."""
-      if channels == "V":
-        medians = {"V": np.median(image.HSV_value())}
-      elif channels == "S":
-        medians = {"S": np.median(image.HSV_saturation())}
-      elif channels == "L'":
-        medians = {"L'": np.median(image.HSL_lightness())}
-      elif channels == "S'":
-        medians = {"S'": np.median(image.HSL_saturation())}
-      elif channels in ["L", "Ls", "Lb", "Ln"]:
-        medians = {"L": np.median(image.luma())}
-      elif channels in ["L*", "L*/ab", "L*/uv", "L*/sh"]:
-        medians = {"L*": np.median(image.lightness())}
+      if channels in ["V", "S", "L'", "S'", "L", "Ls", "Lb", "Ln", "L*", "L*/ab", "L*/uv", "L*/sh", "c*", "s*"]:
+        median = np.median(image.get_channel(channels))
+        if channels in ["L", "Ls", "Lb", "Ln"]:
+          key = "L"
+        elif channels in ["L*", "L*/ab", "L*/uv", "L*/sh"]:
+          key = "L*"
+        else:
+          key = channels
+        medians = {key: median, "all": median}
       else:
         medians = {}
         nc = self.get_nc()
+        selected = nc*[False]        
         for c in channels:
           if c.isdigit():
             ic = int(c)-1
@@ -617,19 +708,22 @@ class MixinImage:
             continue
           else:
             raise ValueError(f"Syntax errror in the channels string '{channels}'.")
-          if medians.get(c, None) is not None:
+          if selected[ic]:
             print(f"Warning, channel '{c}' selected twice or more...")
             continue
+          selected[ic] = True
           medians[c] = np.median(image.image[ic])
+        medians["all"] = np.median(image.image[selected])
       return medians
-
+    
     def print_medians(medians):
-      """Print the input dictionary of medians."""
-      spacer = ""
-      for key, median in medians.items():
+      """Print medians."""
+      spacer = "" 
+      for key, median in medians.items(): 
+        if key == "all" and len(medians) <= 2: continue
         print(f"{spacer}Median({key}) = {median:.5f}", end = "")
         spacer = "; "
-      print()
+      print(".")      
 
     channels = channels.strip()
     if channels == "":
@@ -645,51 +739,30 @@ class MixinImage:
         channels = "L*"
       else:
         raise ValueError(f"Error, unknown color model {self.colormodel}.")
-    # Iterate harmonic stretches until the average median of the channels matches the target median.
-    # This shall actually converge in one iteration for a single channel image.
-    niter = 0
-    output = self
-    ctrans = None
-    while True:
-      print(f"Iteration #{niter}:")
-      medians = compute_medians(output, channels) # Compute the medians of the channels.
-      print_medians(medians)
-      avgmedian = np.mean(list(medians.values())) # Compute the average median.
-      if len(medians) > 1: print(f"Average median = {avgmedian:.5f}.")
-      converged = (abs(avgmedian-median) < accuracy) # Check convergence.
-      if converged or niter >= maxiter: break
-      niter += 1
-      # Compute the effective stretch parameter D such that f(avgmedian) = median, with f the harmonic stretch function.
-      D = Dharmonic_through(avgmedian, median)
-      output = output.harmonic_stretch(D, channels = channels, trans = trans and ctrans is None) # Harmonic stretch.
-      if trans: # Cumulative transformation.
-        if ctrans is None:
-          ctrans = copy.copy(output.trans)
-          ctrans.xticks = [avgmedian]
-        else:
-          ctrans.y = stf.harmonic_stretch_function(ctrans.y, D, False)
-    if converged:
-      print(f"Converged in {niter} iteration(s).")
-    else:
-      print(f"Warning, did not converge within {maxiter} iteration(s).")
+    # Apply a harmonic stretch to the selected channels in order to bring their median to the target level.
+    medians = compute_medians(self, channels) # Compute the medians of the selected channels.
+    print("Original median(s):") # Print the medians of the selected channels.
+    print_medians(medians)
+    median0 = medians["all"]
+    D = Dharmonic_through(median0, median) # Compute the harmonic stretch parameter D.
+    output = self.harmonic_stretch(D, channels = channels, trans = trans) # Harmonic stretch.
+    if trans: output.trans.xticks = [median0]
+    # medians = compute_medians(output, channels) # Check medians.
+    # print("After statistical stretch:")
+    # print_medians(medians)    
     if boost > 0.: # Boost contrast above the average median.
-      print("Boosting constrast above the average median...")
-      x = [0., .5*avgmedian, avgmedian, .25+.75*avgmedian, .75+.25*avgmedian, 1.]
+      print("Boosting constrast above the target median...")
+      if trans: ctrans = copy.copy(output.trans) # Copy transformation.                  
+      x = [0., .5*median, median, .25+.75*median, .75+.25*median, 1.]
       y = [x[0], x[1], x[2], x[3]**(1.-boost), (x[4]**(1.-boost))**(1.-boost), x[5]]
       fboost = Akima1DInterpolator(x, y) # Akima spline.
-      clipped = output.clip_channels(channels = channels, trans = trans and ctrans is None) # Clip channels.
+      clipped = output.clip_channels(channels = channels, trans = False) # Clip channels.
       nclipped = np.sum(np.any(clipped.image != output.image, axis = 0))
       if nclipped > 0: print(f"Clipped {nclipped} pixel(s).")
-      if trans: # Cumulative transformation.
-        if ctrans is None:
-          ctrans = copy.copy(clipped.trans)
-          ctrans.xticks = [avgmedian]
-        else:
-          ctrans.y = np.clip(ctrans.y, 0., 1.)
       output = clipped.curve_stretch(fboost, channels = channels, trans = False) # Curve stretch.
       if trans: # Cumulative transformation.
-        ctrans.y = fboost(ctrans.y)
-    if ctrans is not None: output.trans = ctrans
+        ctrans.y = fboost(np.clip(ctrans.y, 0., 1.))
+        output.trans = ctrans
     return output
 
   def masked_stretch(self, median, niter, gamma = 1., clip = 0., channels = "", maskchannel = ""):
@@ -713,6 +786,9 @@ class MixinImage:
     features that are or have become bright get little further stretched thanks to the mask.
     This prevents, e.g., stars from overblowing as in a conventional, single hard stretch.
 
+    To do:
+      Improve performance.
+      
     See also:
       :meth:`Image.midtone_stretch() <.midtone_stretch>`
 
