@@ -2,12 +2,12 @@
 # This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 # You should have received a copy of the GNU General Public License along with this program. If not, see <https://www.gnu.org/licenses/>.
 # Author: Yann-Michel Niquet (contact@ymniquet.fr).
-# Version: 3.0.0 / 2026.03.10
+# Version: 3.0.1 / 2026.12.29
 # Doc OK.
 
 """eQuimage package."""
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 __packagepath__ = __path__[0]
 
 # Import top-level symbols.
